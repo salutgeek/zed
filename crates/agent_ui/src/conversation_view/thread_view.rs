@@ -34,7 +34,7 @@ use crate::ui::{
 use crate::unicode_confusables;
 
 use db::kvp::KeyValueStore;
-use gpui::{AvailableSpace, Bounds, List, ListOffset, Rems, Stateful, TaskExt};
+use gpui::{AvailableSpace, Bounds, Font, List, ListOffset, Rems, Stateful, TaskExt};
 use heapless::Vec as ArrayVec;
 use itertools::Itertools;
 use language_model::{
@@ -170,6 +170,7 @@ pub(crate) struct StickyUserMessageLayout {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExpandedStickyUserMessage {
     pub(crate) message: StickyUserMessageText,
+    font: Font,
     font_size: Pixels,
     line_height: Pixels,
     visible_height: Pixels,
@@ -12415,8 +12416,16 @@ impl ThreadView {
         let agent_ui_font_size = settings.agent_ui_font_size(cx);
         let one_line_height =
             Self::sticky_user_message_header_height().to_pixels(agent_ui_font_size);
-        let font_size = TextSize::Small.rems(cx).to_pixels(agent_ui_font_size);
-        let line_height = (font_size * 1.5).round();
+        // The same text style as the paragraphs of the agent's responses.
+        let font_size = TextSize::Default.rems(cx).to_pixels(agent_ui_font_size);
+        let line_height = MarkdownStyle::default()
+            .paragraph_line_height
+            .to_pixels(font_size.into(), agent_ui_font_size)
+            .round();
+        let font = Font {
+            family: settings.agent_ui_font_family().clone(),
+            ..settings.ui_font.clone()
+        };
 
         let message = parse_sticky_user_message_text(message.content.source_blocks(), path_style);
         let mut row_count = 1;
@@ -12424,7 +12433,7 @@ impl ThreadView {
         if text_width > px(0.0) {
             let run = TextRun {
                 len: message.text.len(),
-                font: settings.ui_font.clone(),
+                font: font.clone(),
                 color: cx.theme().colors().text,
                 background_color: None,
                 underline: None,
@@ -12475,6 +12484,7 @@ impl ThreadView {
             header_height: (visible_height + vertical_padding + px(1.0)).max(one_line_height),
             expanded: Some(ExpandedStickyUserMessage {
                 message,
+                font,
                 font_size,
                 line_height,
                 visible_height,
@@ -12603,7 +12613,7 @@ impl ThreadView {
     ) -> AnyElement {
         let settings = ThemeSettings::get_global(cx);
         let agent_ui_font_size = settings.agent_ui_font_size(cx);
-        let ui_font = settings.ui_font.clone();
+        let font_family = settings.agent_ui_font_family().clone();
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
         let StickyUserMessageState {
             message_index,
@@ -12636,7 +12646,7 @@ impl ThreadView {
                         this.overflow_hidden()
                     }
                 })
-                .font(ui_font)
+                .font(expanded.font)
                 .text_size(expanded.font_size)
                 .line_height(expanded.line_height)
                 .text_color(cx.theme().colors().text)
@@ -12646,15 +12656,20 @@ impl ThreadView {
                     cx,
                 ))
                 .into_any_element(),
-            None => render_sticky_user_message_preview(
-                message_segments,
-                search_highlights,
-                has_more_message_content,
-                text_width,
-                agent_ui_font_size,
-                window,
-                cx,
-            ),
+            None => h_flex()
+                .flex_1()
+                .min_w_0()
+                .font_family(font_family)
+                .child(render_sticky_user_message_preview(
+                    message_segments,
+                    search_highlights,
+                    has_more_message_content,
+                    text_width,
+                    agent_ui_font_size,
+                    window,
+                    cx,
+                ))
+                .into_any_element(),
         };
         let controls = div()
             .flex_none()

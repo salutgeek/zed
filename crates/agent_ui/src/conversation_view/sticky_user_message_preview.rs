@@ -41,6 +41,9 @@ pub(crate) fn parse_sticky_user_message_preview(
     }
 }
 
+/// The text size of the agent's responses.
+const TEXT_SIZE: LabelSize = LabelSize::Default;
+
 /// Longer messages are cut in the pinned header. The message itself always shows everything.
 const MAX_FULL_TEXT_LEN: usize = 20_000;
 
@@ -278,7 +281,7 @@ pub(crate) fn render_sticky_user_message_preview(
                        cx: &mut App| {
         let Some(highlights) = highlights.filter(|highlights| !highlights.is_empty()) else {
             return Label::new(text)
-                .size(LabelSize::Small)
+                .size(TEXT_SIZE)
                 .color(Color::Default)
                 .map(|this| {
                     if truncate {
@@ -295,7 +298,7 @@ pub(crate) fn render_sticky_user_message_preview(
             .map(|highlight| search_highlight_style(highlight, cx))
             .collect::<Vec<_>>();
         let label = LabelLike::new()
-            .size(LabelSize::Small)
+            .size(TEXT_SIZE)
             .color(Color::Default)
             .map(|this| {
                 if truncate {
@@ -343,7 +346,7 @@ pub(crate) fn render_sticky_user_message_preview(
     };
     let render_ellipsis = || {
         Label::new("…")
-            .size(LabelSize::Small)
+            .size(TEXT_SIZE)
             .color(Color::Muted)
             .flex_shrink_0()
             .into_any_element()
