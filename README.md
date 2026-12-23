@@ -8,9 +8,10 @@ This is a personal fork of [Zed](https://github.com/zed-industries/zed) that mak
 |---|---|---|
 | Steps of the same kind fold into one row, such as "Ran 3 commands" | `"tool_call_display": "grouped"` | [johnseth97](https://github.com/johnseth97), for [pull request 66008](https://github.com/zed-industries/zed/pull/66008) |
 | Your question stays at the top of the chat while you scroll | `"sticky_user_messages": true` | [ronharel02](https://github.com/ronharel02), for [pull request 57517](https://github.com/zed-industries/zed/pull/57517) |
+| The pinned question shows in full, and an arrow folds it to one line | Comes with the setting above | [salutgeek](https://github.com/salutgeek) |
 | Resting the mouse on a link in a chat shows its address | Always on | [salutgeek](https://github.com/salutgeek) |
 
-The first two are off by default. Zed Dev shares its settings file with the official Zed, so put them in a `dev` section, which only Zed Dev reads:
+The two settings are off by default. Zed Dev shares its settings file with the official Zed, so put them in a `dev` section, which only Zed Dev reads:
 
 ```json
 {

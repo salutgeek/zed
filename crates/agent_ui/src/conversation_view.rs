@@ -16258,12 +16258,39 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
 
-        active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
-            let state = view
-                .sticky_user_message_state(cx)
-                .expect("sticky user message should track the previous message");
-            assert_eq!(state.message_index, 0);
-        });
+        let sticky_state = |cx: &mut VisualTestContext| {
+            active_thread(&conversation_view, cx).update_in(cx, |view, window, cx| {
+                view.sticky_user_message_state(px(400.0), window, cx)
+                    .expect("sticky user message should track the previous message")
+            })
+        };
+
+        // The whole message is shown at first.
+        let state = sticky_state(cx);
+        assert_eq!(state.message_index, 0);
+        let full_height = state.layout.header_height;
+        let expanded = state.layout.expanded.expect("should start unfolded");
+        assert_eq!(
+            expanded.message.text.as_ref(),
+            "Prompt 1\nline 2\nline 3\nline 4\nline 5\nline 6"
+        );
+
+        // It can be folded to one line and unfolded again.
+        let toggle = |cx: &mut VisualTestContext| {
+            active_thread(&conversation_view, cx)
+                .update(cx, |view, cx| view.toggle_sticky_user_message(cx));
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        let state = sticky_state(cx);
+        assert!(state.layout.is_long);
+        assert_eq!(state.layout.expanded, None);
+        assert!(state.layout.header_height < full_height);
+
+        toggle(cx);
+        let state = sticky_state(cx);
+        assert!(state.layout.expanded.is_some());
+        assert_eq!(state.layout.header_height, full_height);
     }
 
     #[gpui::test]

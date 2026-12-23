@@ -58,8 +58,9 @@ use super::elicitation::{
     ElicitationCard, ElicitationCardHandlers, ElicitationFormState, should_render_elicitation,
 };
 use super::sticky_user_message_preview::{
-    StickyUserMessageSearchHighlights, parse_sticky_user_message_preview,
-    render_sticky_user_message_preview,
+    StickyUserMessageSearchHighlights, StickyUserMessageText, parse_sticky_user_message_preview,
+    parse_sticky_user_message_text, render_sticky_user_message_preview,
+    render_sticky_user_message_text,
 };
 use super::subagent_card::{
     AcpSubagentCard, SubagentCardId, SubagentCardState, SubagentStatus, acp_subagent_card,
@@ -154,6 +155,25 @@ pub(crate) struct StickyUserMessageState {
     search_highlights: Option<StickyUserMessageSearchHighlights>,
     pub(crate) has_more_message_content: bool,
     pub(crate) top_offset: Pixels,
+    pub(crate) layout: StickyUserMessageLayout,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StickyUserMessageLayout {
+    /// Whether the message needs more than one line, and so can be folded.
+    pub(crate) is_long: bool,
+    pub(crate) header_height: Pixels,
+    /// `None` when the message is folded or fits on one line.
+    pub(crate) expanded: Option<ExpandedStickyUserMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExpandedStickyUserMessage {
+    pub(crate) message: StickyUserMessageText,
+    font_size: Pixels,
+    line_height: Pixels,
+    visible_height: Pixels,
+    is_scrollable: bool,
 }
 
 impl ThreadFeedbackState {
@@ -849,6 +869,8 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    /// Whether long messages pinned to the top are folded to one line.
+    sticky_user_message_collapsed: bool,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1453,6 +1475,7 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            sticky_user_message_collapsed: false,
         };
 
         this.sync_reported_activity(cx);
@@ -12234,6 +12257,9 @@ impl ThreadView {
     const STICKY_HEADER_OUTER_PADDING: Rems = rems(0.5);
     const STICKY_HEADER_INNER_PADDING: Rems = rems(0.75);
     const STICKY_HEADER_GAP: Rems = rems(0.75);
+    const STICKY_HEADER_VERTICAL_PADDING: Rems = rems(0.5);
+    /// A longer message scrolls inside the header, so that it does not cover the answer.
+    const STICKY_HEADER_MAX_VIEWPORT_FRACTION: f32 = 1.0 / 3.0;
 
     fn sticky_user_message_header_height() -> Rems {
         rems_from_px(36.0_f32)
@@ -12284,7 +12310,185 @@ impl ThreadView {
         -sticky_header_height * (1.0 - push_progress)
     }
 
-    pub(crate) fn sticky_user_message_state(&self, cx: &App) -> Option<StickyUserMessageState> {
+    /// The part of the pinned header next to the message: the jump action and the fold button.
+    fn render_sticky_user_message_controls(
+        &self,
+        message_index: usize,
+        is_long: bool,
+        is_expanded: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let jump_action = h_flex()
+            .id("sticky-user-message-jump")
+            .gap_1()
+            .flex_shrink_0()
+            .child(
+                Label::new("Jump to Message")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                Icon::new(IconName::ForwardArrowUp)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .when(is_expanded, |this| {
+                this.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.jump_to_sticky_user_message(message_index, cx);
+                    }))
+            });
+
+        h_flex()
+            .gap_1()
+            .flex_shrink_0()
+            .child(jump_action)
+            .when(is_long, |this| {
+                let (icon, tooltip) = if is_expanded {
+                    (IconName::ChevronUp, "Collapse Message")
+                } else {
+                    (IconName::ChevronDown, "Show Full Message")
+                };
+                this.child(
+                    IconButton::new("sticky-user-message-toggle", icon)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .aria_label(tooltip)
+                        .tooltip(Tooltip::text(tooltip))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // The header around the button jumps to the message when clicked.
+                            cx.stop_propagation();
+                            this.toggle_sticky_user_message(cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(crate) fn toggle_sticky_user_message(&mut self, cx: &mut Context<Self>) {
+        self.sticky_user_message_collapsed = !self.sticky_user_message_collapsed;
+        cx.notify();
+    }
+
+    fn jump_to_sticky_user_message(&mut self, message_index: usize, cx: &mut Context<Self>) {
+        self.list_state.scroll_to(ListOffset {
+            item_ix: message_index,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    }
+
+    /// The width available to the message in the pinned header.
+    fn sticky_user_message_text_width(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pixels {
+        let agent_ui_font_size = ThemeSettings::get_global(cx).agent_ui_font_size(cx);
+        let mut controls = self.render_sticky_user_message_controls(0, true, true, cx);
+        let controls_width = window.with_rem_size(Some(agent_ui_font_size), |window| {
+            controls
+                .layout_as_root(AvailableSpace::min_size(), window, cx)
+                .width
+        });
+        let reserved_width = controls_width
+            + Self::STICKY_HEADER_OUTER_PADDING.to_pixels(agent_ui_font_size) * 2.0
+            + Self::STICKY_HEADER_INNER_PADDING.to_pixels(agent_ui_font_size) * 2.0
+            + Self::STICKY_HEADER_GAP.to_pixels(agent_ui_font_size);
+        let viewport_width = self.list_state.viewport_bounds().size.width;
+        let header_width = AgentSettings::get_global(cx)
+            .max_content_width
+            .map_or(viewport_width, |max_width| max_width.min(viewport_width));
+        (header_width - reserved_width - px(2.0)).max(px(0.0))
+    }
+
+    /// Measures how a message is shown in the pinned header.
+    fn sticky_user_message_layout(
+        &self,
+        message: &acp_thread::UserMessage,
+        text_width: Pixels,
+        path_style: PathStyle,
+        window: &Window,
+        cx: &App,
+    ) -> StickyUserMessageLayout {
+        let settings = ThemeSettings::get_global(cx);
+        let agent_ui_font_size = settings.agent_ui_font_size(cx);
+        let one_line_height =
+            Self::sticky_user_message_header_height().to_pixels(agent_ui_font_size);
+        let font_size = TextSize::Small.rems(cx).to_pixels(agent_ui_font_size);
+        let line_height = (font_size * 1.5).round();
+
+        let message = parse_sticky_user_message_text(message.content.source_blocks(), path_style);
+        let mut row_count = 1;
+        let mut is_long = false;
+        if text_width > px(0.0) {
+            let run = TextRun {
+                len: message.text.len(),
+                font: settings.ui_font.clone(),
+                color: cx.theme().colors().text,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            if let Some(lines) = window
+                .text_system()
+                .shape_text(
+                    message.text.clone(),
+                    font_size,
+                    &[run],
+                    Some(text_width),
+                    None,
+                )
+                .log_err()
+            {
+                row_count = lines
+                    .iter()
+                    .map(|line| (line.size(line_height).height / line_height).round() as usize)
+                    .sum::<usize>()
+                    .max(1);
+                // The folded header draws mentions as chips, which are wider than their text.
+                let chips_width = px(32.0) * message.mentions.len() as f32;
+                is_long = row_count > 1
+                    || lines
+                        .iter()
+                        .any(|line| line.width() + chips_width > text_width);
+            }
+        }
+
+        if !is_long || self.sticky_user_message_collapsed {
+            return StickyUserMessageLayout {
+                is_long,
+                header_height: one_line_height,
+                expanded: None,
+            };
+        }
+
+        let text_height = line_height * row_count as f32;
+        let max_text_height = (self.list_state.viewport_bounds().size.height
+            * Self::STICKY_HEADER_MAX_VIEWPORT_FRACTION)
+            .max(line_height * 2.0);
+        let visible_height = text_height.min(max_text_height);
+        let vertical_padding =
+            Self::STICKY_HEADER_VERTICAL_PADDING.to_pixels(agent_ui_font_size) * 2.0;
+        StickyUserMessageLayout {
+            is_long,
+            header_height: (visible_height + vertical_padding + px(1.0)).max(one_line_height),
+            expanded: Some(ExpandedStickyUserMessage {
+                message,
+                font_size,
+                line_height,
+                visible_height,
+                is_scrollable: text_height > max_text_height,
+            }),
+        }
+    }
+
+    pub(crate) fn sticky_user_message_state(
+        &self,
+        text_width: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> Option<StickyUserMessageState> {
         if !AgentSettings::get_global(cx).sticky_user_messages {
             return None;
         }
@@ -12300,13 +12504,19 @@ impl ThreadView {
         let top_item_index = self.list_state.logical_scroll_top().item_ix;
         let viewport_top = self.list_state.viewport_bounds().top();
         let agent_ui_font_size = ThemeSettings::get_global(cx).agent_ui_font_size(cx);
-        let sticky_header_height =
-            Self::sticky_user_message_header_height().to_pixels(agent_ui_font_size);
-        let swap_threshold =
-            sticky_header_height + USER_MESSAGE_ROW_BOTTOM_PADDING.to_pixels(agent_ui_font_size);
-        let top_user_bounds = entries
-            .get(top_item_index)
-            .filter(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)))
+        let layout_for = |index: usize| match entries.get(index) {
+            Some(AgentThreadEntry::UserMessage(message)) => {
+                Some(self.sticky_user_message_layout(message, text_width, path_style, window, cx))
+            }
+            _ => None,
+        };
+        let top_user_layout = layout_for(top_item_index);
+        let swap_threshold = top_user_layout
+            .as_ref()
+            .map_or(px(0.0), |layout| layout.header_height)
+            + USER_MESSAGE_ROW_BOTTOM_PADDING.to_pixels(agent_ui_font_size);
+        let top_user_bounds = top_user_layout
+            .as_ref()
             .and_then(|_| self.list_state.bounds_for_item(top_item_index));
 
         let message_index = Self::sticky_user_message_candidate_index(
@@ -12317,6 +12527,11 @@ impl ThreadView {
             viewport_top,
             swap_threshold,
         )?;
+        let layout = if message_index == top_item_index {
+            top_user_layout?
+        } else {
+            layout_for(message_index)?
+        };
 
         let next_visible_user_index = ((message_index + 1).max(top_item_index).min(entries.len())
             ..entries.len())
@@ -12328,7 +12543,7 @@ impl ThreadView {
         let push_progress = Self::sticky_user_message_push_progress(
             next_visible_user_top,
             viewport_top,
-            sticky_header_height,
+            layout.header_height,
         );
 
         // A push progress of 0 means the next visible user message has reached the viewport top.
@@ -12350,11 +12565,21 @@ impl ThreadView {
             .thread_search_visible
             .then(|| {
                 self.thread_search_bar.as_ref().and_then(|bar| {
-                    bar.read(cx).sticky_user_message_search_highlights(
-                        message_index,
-                        &preview.segments,
-                        cx,
-                    )
+                    let bar = bar.read(cx);
+                    match &layout.expanded {
+                        Some(expanded) => bar.sticky_user_message_search_highlights(
+                            message_index,
+                            &[UserMessageContentSegment::Text(
+                                expanded.message.text.to_string(),
+                            )],
+                            cx,
+                        ),
+                        None => bar.sticky_user_message_search_highlights(
+                            message_index,
+                            &preview.segments,
+                            cx,
+                        ),
+                    }
                 })
             })
             .flatten();
@@ -12364,67 +12589,84 @@ impl ThreadView {
             message_segments: preview.segments,
             search_highlights,
             has_more_message_content: preview.has_more_message_content,
-            top_offset: Self::sticky_user_message_top_offset(push_progress, sticky_header_height),
+            top_offset: Self::sticky_user_message_top_offset(push_progress, layout.header_height),
+            layout,
         })
     }
 
     fn render_sticky_user_message(
         &self,
         state: StickyUserMessageState,
+        text_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let settings = ThemeSettings::get_global(cx);
+        let agent_ui_font_size = settings.agent_ui_font_size(cx);
+        let ui_font = settings.ui_font.clone();
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
-        let agent_ui_font_size = ThemeSettings::get_global(cx).agent_ui_font_size(cx);
         let StickyUserMessageState {
             message_index,
             message_segments,
             search_highlights,
             has_more_message_content,
             top_offset,
+            layout,
         } = state;
 
-        let render_jump_action = || {
-            h_flex()
-                .gap_1()
-                .items_center()
-                .flex_shrink_0()
-                .child(
-                    Label::new("Jump to Message")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Icon::new(IconName::ForwardArrowUp)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element()
+        let is_expanded = layout.expanded.is_some();
+        let is_scrollable = layout
+            .expanded
+            .as_ref()
+            .is_some_and(|expanded| expanded.is_scrollable);
+        let controls_height = layout
+            .expanded
+            .as_ref()
+            .map(|expanded| expanded.line_height);
+        let message = match layout.expanded {
+            Some(expanded) => div()
+                .id(("sticky-user-message-text", message_index))
+                .flex_none()
+                .w(text_width)
+                .h(expanded.visible_height)
+                .map(|this| {
+                    if is_scrollable {
+                        this.overflow_y_scroll()
+                    } else {
+                        this.overflow_hidden()
+                    }
+                })
+                .font(ui_font)
+                .text_size(expanded.font_size)
+                .line_height(expanded.line_height)
+                .text_color(cx.theme().colors().text)
+                .child(render_sticky_user_message_text(
+                    expanded.message,
+                    search_highlights,
+                    cx,
+                ))
+                .into_any_element(),
+            None => render_sticky_user_message_preview(
+                message_segments,
+                search_highlights,
+                has_more_message_content,
+                text_width,
+                agent_ui_font_size,
+                window,
+                cx,
+            ),
         };
-
-        let mut jump_action_for_measure = render_jump_action();
-        let jump_action_width = window.with_rem_size(Some(agent_ui_font_size), |window| {
-            jump_action_for_measure
-                .layout_as_root(AvailableSpace::min_size(), window, cx)
-                .width
-        });
-        let reserved_width = jump_action_width
-            + Self::STICKY_HEADER_OUTER_PADDING.to_pixels(agent_ui_font_size) * 2.0
-            + Self::STICKY_HEADER_INNER_PADDING.to_pixels(agent_ui_font_size) * 2.0
-            + Self::STICKY_HEADER_GAP.to_pixels(agent_ui_font_size);
-        let header_width = max_content_width
-            .map(|max_width| max_width.min(self.list_state.viewport_bounds().size.width))
-            .unwrap_or_else(|| self.list_state.viewport_bounds().size.width);
-        let available_preview_width = (header_width - reserved_width - px(2.0)).max(px(0.0));
-        let rendered_preview = render_sticky_user_message_preview(
-            message_segments,
-            search_highlights,
-            has_more_message_content,
-            available_preview_width,
-            agent_ui_font_size,
-            window,
-            cx,
-        );
+        let controls = div()
+            .flex_none()
+            .when_some(controls_height, |this, height| {
+                this.h(height).flex().items_center()
+            })
+            .child(self.render_sticky_user_message_controls(
+                message_index,
+                layout.is_long,
+                is_expanded,
+                cx,
+            ));
 
         div()
             .absolute()
@@ -12436,16 +12678,31 @@ impl ThreadView {
                     h_flex().w_full().justify_center().child(
                         h_flex()
                             .id("sticky-user-request-header")
-                            .cursor_pointer()
                             .w_full()
                             .when_some(max_content_width, |this, max_w| this.max_w(max_w))
                             .px(Self::STICKY_HEADER_OUTER_PADDING)
-                            .h(Self::sticky_user_message_header_height())
+                            .h(layout.header_height)
+                            // Keep links and buttons behind the header from reacting. Scrolling
+                            // still moves the chat, unless the message itself scrolls.
+                            .map(|this| {
+                                if is_scrollable {
+                                    this.occlude()
+                                } else {
+                                    this.block_mouse_except_scroll()
+                                }
+                            })
                             .child(
                                 h_flex()
                                     .w_full()
                                     .h_full()
-                                    .items_center()
+                                    .map(|this| {
+                                        if is_expanded {
+                                            this.items_start()
+                                                .py(Self::STICKY_HEADER_VERTICAL_PADDING)
+                                        } else {
+                                            this.items_center()
+                                        }
+                                    })
                                     .justify_between()
                                     .gap(Self::STICKY_HEADER_GAP)
                                     .px(Self::STICKY_HEADER_INNER_PADDING)
@@ -12454,21 +12711,23 @@ impl ThreadView {
                                     .border_1()
                                     .border_t_0()
                                     .border_color(cx.theme().colors().border)
-                                    .hover(|style| {
-                                        style.border_color(
-                                            cx.theme().colors().border_focused.opacity(0.8),
-                                        )
+                                    .when(!is_expanded, |this| {
+                                        this.hover(|style| {
+                                            style.border_color(
+                                                cx.theme().colors().border_focused.opacity(0.8),
+                                            )
+                                        })
                                     })
-                                    .child(rendered_preview)
-                                    .child(render_jump_action()),
+                                    .child(message)
+                                    .child(controls),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.list_state.scroll_to(ListOffset {
-                                    item_ix: message_index,
-                                    offset_in_item: px(0.0),
-                                });
-                                cx.notify();
-                            })),
+                            .when(!is_expanded, |this| {
+                                this.cursor_pointer().on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.jump_to_sticky_user_message(message_index, cx);
+                                    },
+                                ))
+                            }),
                     ),
                 ),
             )
@@ -15060,9 +15319,13 @@ impl Render for ThreadView {
 
         let has_messages = self.has_visible_conversation(cx);
         let list_state = self.list_state.clone();
-        let sticky_user_message = self
-            .sticky_user_message_state(cx)
-            .map(|state| self.render_sticky_user_message(state, window, cx));
+        let sticky_user_message = if AgentSettings::get_global(cx).sticky_user_messages {
+            let text_width = self.sticky_user_message_text_width(window, cx);
+            self.sticky_user_message_state(text_width, window, cx)
+                .map(|state| self.render_sticky_user_message(state, text_width, window, cx))
+        } else {
+            None
+        };
 
         let conversation = v_flex()
             .when(self.history_unavailable, |this| {

@@ -1,7 +1,9 @@
 use std::ops::Range;
 
 use agent_client_protocol::v2::schema as acp;
-use gpui::{AnyElement, App, AvailableSpace, HighlightStyle, Pixels, StyledText, Window};
+use gpui::{
+    AnyElement, App, AvailableSpace, HighlightStyle, Pixels, StyledText, Window, combine_highlights,
+};
 use ui::{LabelLike, prelude::*};
 use util::paths::PathStyle;
 
@@ -37,6 +39,96 @@ pub(crate) fn parse_sticky_user_message_preview(
         text,
         has_more_message_content,
     }
+}
+
+/// Longer messages are cut in the pinned header. The message itself always shows everything.
+const MAX_FULL_TEXT_LEN: usize = 20_000;
+
+/// A whole user message as plain text, with its mentions inline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StickyUserMessageText {
+    pub(crate) text: SharedString,
+    pub(crate) mentions: Vec<Range<usize>>,
+}
+
+pub(crate) fn parse_sticky_user_message_text(
+    chunks: &[acp::ContentBlock],
+    path_style: PathStyle,
+) -> StickyUserMessageText {
+    let mut text = String::new();
+    let mut mentions = Vec::new();
+    for segment in chunks
+        .iter()
+        .filter_map(|chunk| parse_content_block(chunk, path_style))
+    {
+        let start = text.len();
+        text.push_str(segment_text(&segment));
+        if matches!(segment, UserMessageContentSegment::Mention { .. }) {
+            mentions.push(start..text.len());
+        }
+    }
+
+    let trimmed_start = text.len() - text.trim_start().len();
+    let mut text = text.trim().to_string();
+    if text.len() > MAX_FULL_TEXT_LEN {
+        let mut end = MAX_FULL_TEXT_LEN;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        mentions.retain(|mention| mention.end - trimmed_start <= end);
+        text.push('…');
+    }
+    for mention in &mut mentions {
+        mention.start -= trimmed_start;
+        mention.end -= trimmed_start;
+    }
+
+    StickyUserMessageText {
+        text: text.into(),
+        mentions,
+    }
+}
+
+pub(crate) fn render_sticky_user_message_text(
+    message: StickyUserMessageText,
+    search_highlights: Option<StickyUserMessageSearchHighlights>,
+    cx: &App,
+) -> StyledText {
+    let colors = cx.theme().colors();
+    let mentions = message.mentions.into_iter().map(|range| {
+        (
+            range,
+            HighlightStyle {
+                color: Some(colors.text_accent),
+                ..Default::default()
+            },
+        )
+    });
+    let matches = search_highlights
+        .into_iter()
+        .flat_map(|highlights| highlights.segment_ranges.into_iter().flatten())
+        .map(|highlight| search_highlight_style(&highlight, cx));
+    let highlights = combine_highlights(mentions, matches).collect::<Vec<_>>();
+    StyledText::new(message.text).with_highlights(highlights)
+}
+
+fn search_highlight_style(
+    highlight: &StickyUserMessageSearchHighlight,
+    cx: &App,
+) -> (Range<usize>, HighlightStyle) {
+    let colors = cx.theme().colors();
+    (
+        highlight.range.clone(),
+        HighlightStyle {
+            background_color: Some(if highlight.is_active {
+                colors.search_active_match_background
+            } else {
+                colors.search_match_background
+            }),
+            ..Default::default()
+        },
+    )
 }
 
 fn segment_text(segment: &UserMessageContentSegment) -> &str {
@@ -198,20 +290,10 @@ pub(crate) fn render_sticky_user_message_preview(
                 .into_any_element();
         };
 
-        let colors = cx.theme().colors();
-        let highlights = highlights.iter().map(|highlight| {
-            (
-                highlight.range.clone(),
-                HighlightStyle {
-                    background_color: Some(if highlight.is_active {
-                        colors.search_active_match_background
-                    } else {
-                        colors.search_match_background
-                    }),
-                    ..Default::default()
-                },
-            )
-        });
+        let highlights = highlights
+            .iter()
+            .map(|highlight| search_highlight_style(highlight, cx))
+            .collect::<Vec<_>>();
         let label = LabelLike::new()
             .size(LabelSize::Small)
             .color(Color::Default)
@@ -437,6 +519,41 @@ mod tests {
     use acp_thread::MentionUri;
 
     use super::*;
+
+    #[test]
+    fn full_text_keeps_every_line_and_locates_mentions() {
+        let chunks = vec![
+            acp::ContentBlock::Text(acp::TextContent::new("\n  Check ")),
+            acp::ContentBlock::ResourceLink(acp::ResourceLink::new(
+                "main.rs",
+                "file:///project/main.rs",
+            )),
+            acp::ContentBlock::Text(acp::TextContent::new(" first.\n\nThen stop.\n")),
+        ];
+
+        let message = parse_sticky_user_message_text(&chunks, PathStyle::Unix);
+
+        assert_eq!(message.text.as_ref(), "Check @main.rs first.\n\nThen stop.");
+        assert_eq!(message.mentions, vec![6..14]);
+    }
+
+    #[test]
+    fn full_text_is_cut_at_a_character_boundary() {
+        let text = format!("a{}", "é".repeat(MAX_FULL_TEXT_LEN));
+        let chunks = vec![
+            acp::ContentBlock::Text(acp::TextContent::new(text)),
+            acp::ContentBlock::ResourceLink(acp::ResourceLink::new(
+                "main.rs",
+                "file:///project/main.rs",
+            )),
+        ];
+
+        let message = parse_sticky_user_message_text(&chunks, PathStyle::Unix);
+
+        assert!(message.text.len() <= MAX_FULL_TEXT_LEN + "…".len());
+        assert!(message.text.ends_with("é…"));
+        assert!(message.mentions.is_empty());
+    }
 
     #[test]
     fn uses_structured_labels_for_references() {
