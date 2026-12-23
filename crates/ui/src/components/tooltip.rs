@@ -254,7 +254,7 @@ impl Render for LinkPreview {
         tooltip_container(cx, |el, _| {
             el.child(
                 Label::new(self.link.clone())
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
             )
         })
