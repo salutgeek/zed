@@ -7,8 +7,8 @@ use gpui::{
 
 use theme_settings::ThemeSettings;
 use ui::{
-    Color, ContextMenu, DynamicSpacing, IconButton, IconButtonShape, IconName, IconSize, Label,
-    LabelSize, Tab, h_flex, prelude::*, right_click_menu,
+    Color, ContextMenu, DynamicSpacing, Icon, IconButton, IconButtonShape, IconName, IconSize,
+    Label, LabelSize, h_flex, prelude::*, right_click_menu,
 };
 use workspace::{
     CloseWindow, ItemSettings, Workspace, WorkspaceSettings,
@@ -24,6 +24,13 @@ actions!(
         MoveTabToNewWindow
     ]
 );
+
+/// The window tabs look like the native macOS ones: a rounded track that holds the tabs,
+/// with the selected tab drawn as a pill inside it.
+const BAR_HEIGHT: Pixels = px(36.);
+const TRACK_HEIGHT: Pixels = px(28.);
+/// The track and the pill each have a border of one pixel.
+const TAB_CONTENT_HEIGHT: Pixels = px(24.);
 
 #[derive(Clone)]
 pub struct DraggedWindowTab {
@@ -156,7 +163,14 @@ impl SystemWindowTabs {
 
         let rem_size = window.rem_size();
         let width = self.measured_tab_width.max(rem_size * 10);
-        let is_active = window.window_handle().window_id() == item.id;
+        let active_id = window.window_handle().window_id();
+        let is_active = active_id == item.id;
+        // The pill already separates the selected tab from its neighbors.
+        let show_separator = !is_active
+            && ix
+                .checked_sub(1)
+                .and_then(|previous_ix| tabs.get(previous_ix))
+                .is_some_and(|previous| previous.id != active_id);
         let title = item.title.to_string();
 
         let label = Label::new(&title)
@@ -173,12 +187,11 @@ impl SystemWindowTabs {
             .group("tab")
             .w_full()
             .overflow_hidden()
-            .h(Tab::content_height(cx))
+            .h(TAB_CONTENT_HEIGHT)
             .relative()
-            .px(DynamicSpacing::Base16.px(cx))
+            .px(DynamicSpacing::Base24.px(cx))
             .justify_center()
-            .border_l_1()
-            .border_color(cx.theme().colors().border)
+            .rounded_full()
             .cursor_pointer()
             .on_drag(
                 DraggedWindowTab {
@@ -242,12 +255,12 @@ impl SystemWindowTabs {
                 _ => this.child(
                     div()
                         .absolute()
-                        .top_2()
+                        .top_1()
                         .w_4()
                         .h_4()
                         .map(|this| match close_side {
-                            ClosePosition::Left => this.left_1(),
-                            ClosePosition::Right => this.right_1(),
+                            ClosePosition::Left => this.left_1p5(),
+                            ClosePosition::Right => this.right_1p5(),
                         })
                         .child(
                             IconButton::new("close", IconName::Close)
@@ -345,9 +358,25 @@ impl SystemWindowTabs {
         div()
             .flex_1()
             .min_w(rem_size * 10)
-            .when(is_active, |this| this.bg(active_background_color))
-            .border_t_1()
-            .border_color(cx.theme().colors().border)
+            .relative()
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(is_active, |this| {
+                this.bg(active_background_color)
+                    .border_color(cx.theme().colors().border)
+            })
+            .when(show_separator, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .w_px()
+                        .h(px(14.))
+                        .bg(cx.theme().colors().border),
+                )
+            })
             .child(menu)
     }
 
@@ -383,7 +412,8 @@ impl Render for SystemWindowTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let use_system_window_tabs = WorkspaceSettings::get_global(cx).use_system_window_tabs;
         let active_background_color = cx.theme().colors().title_bar_background;
-        let inactive_background_color = cx.theme().colors().tab_bar_background;
+        // The track is lighter than the selected tab, like the native tab bar.
+        let inactive_background_color = cx.theme().colors().tab_active_background;
         let entity = cx.entity();
 
         let controller = cx.global::<SystemWindowTabController>();
@@ -423,8 +453,10 @@ impl Render for SystemWindowTabs {
         h_flex()
             .debug_selector(|| "system-window-tabs".into())
             .w_full()
-            .h(Tab::container_height(cx))
-            .bg(inactive_background_color)
+            .h(BAR_HEIGHT)
+            .px_2()
+            .gap_1p5()
+            .bg(active_background_color)
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _event, window, cx| {
@@ -443,8 +475,12 @@ impl Render for SystemWindowTabs {
             .child(
                 h_flex()
                     .id("window tabs")
-                    .w_full()
-                    .h(Tab::container_height(cx))
+                    .flex_1()
+                    .min_w_0()
+                    .h(TRACK_HEIGHT)
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
                     .bg(inactive_background_color)
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_bar_scroll_handle)
@@ -469,24 +505,29 @@ impl Render for SystemWindowTabs {
             )
             .child(
                 h_flex()
-                    .h_full()
-                    .px(DynamicSpacing::Base06.rems(cx))
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(cx.theme().colors().border)
+                    .id("new window tab")
+                    .flex_none()
+                    .size(TRACK_HEIGHT)
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .bg(inactive_background_color)
+                    .hover(|this| this.border_color(cx.theme().colors().border))
+                    .cursor_pointer()
                     .child(
-                        IconButton::new("plus", IconName::Plus)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .on_click(|_event, window, cx| {
-                                window.dispatch_action(
-                                    Box::new(zed_actions::OpenRecent {
-                                        create_new_window: Some(true),
-                                    }),
-                                    cx,
-                                );
+                        Icon::new(IconName::Plus)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .on_click(|_event, window, cx| {
+                        window.dispatch_action(
+                            Box::new(zed_actions::OpenRecent {
+                                create_new_window: Some(true),
                             }),
-                    ),
+                            cx,
+                        );
+                    }),
             )
             .into_any_element()
     }
@@ -509,8 +550,9 @@ impl Render for DraggedWindowTab {
             });
 
         h_flex()
-            .h(Tab::container_height(cx))
+            .h(TRACK_HEIGHT)
             .w(self.width)
+            .rounded_full()
             .px(DynamicSpacing::Base16.px(cx))
             .justify_center()
             .bg(if self.is_active {

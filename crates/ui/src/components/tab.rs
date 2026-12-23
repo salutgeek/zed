@@ -8,6 +8,10 @@ use crate::prelude::*;
 const START_TAB_SLOT_SIZE: Pixels = px(12.);
 const END_TAB_SLOT_SIZE: Pixels = px(14.);
 
+/// Unselected tabs are separate rounded boxes, lower than the bar they sit in.
+const INACTIVE_TAB_HEIGHT: Pixels = px(24.);
+const TAB_MARGIN: Pixels = px(2.5);
+
 /// The position of a [`Tab`] within a list of tabs.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TabPosition {
@@ -142,34 +146,26 @@ impl RenderOnce for Tab {
         };
 
         self.div
-            .h(Tab::container_height(cx))
+            .mx(TAB_MARGIN)
             .bg(tab_bg)
-            .border_color(cx.theme().colors().border)
-            .map(|this| match self.position {
-                TabPosition::First => {
-                    if self.selected {
-                        this.pl_px().border_r_1().pb_px()
-                    } else {
-                        this.pl_px().pr_px().border_b_1()
-                    }
+            .map(|this| {
+                if self.selected {
+                    // As tall as the bar, so that it covers the bar's bottom border and
+                    // joins the content below.
+                    this.h(Tab::container_height(cx))
+                        .rounded_t_md()
+                        .border_t_1()
+                        .border_color(cx.theme().status().warning.opacity(0.7))
+                } else {
+                    this.h(INACTIVE_TAB_HEIGHT).rounded_md()
                 }
-                TabPosition::Last => {
-                    if self.selected {
-                        this.border_l_1().border_r_1().pb_px()
-                    } else {
-                        this.pl_px().border_b_1().border_r_1()
-                    }
-                }
-                TabPosition::Middle(Ordering::Equal) => this.border_l_1().border_r_1().pb_px(),
-                TabPosition::Middle(Ordering::Less) => this.border_l_1().pr_px().border_b_1(),
-                TabPosition::Middle(Ordering::Greater) => this.border_r_1().pl_px().border_b_1(),
             })
             .cursor_pointer()
             .child(
                 h_flex()
                     .group("")
                     .relative()
-                    .h(Tab::content_height(cx))
+                    .h_full()
                     .px(DynamicSpacing::Base04.px(cx))
                     .gap(DynamicSpacing::Base04.rems(cx))
                     .text_color(text_color)

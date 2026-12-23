@@ -1,6 +1,6 @@
 # Zed Dev (unofficial fork)
 
-This is a personal fork of [Zed](https://github.com/zed-industries/zed) that makes long agent chats easier to read. It is not made or supported by Zed Industries. For the official editor, go to [zed.dev](https://zed.dev).
+This is a personal fork of [Zed](https://github.com/zed-industries/zed) that makes long agent chats easier to read and gives the tabs a rounder look. It is not made or supported by Zed Industries. For the official editor, go to [zed.dev](https://zed.dev).
 
 ## What it adds
 
@@ -10,6 +10,7 @@ This is a personal fork of [Zed](https://github.com/zed-industries/zed) that mak
 | Your question stays at the top of the chat while you scroll | `"sticky_user_messages": true` | [ronharel02](https://github.com/ronharel02), for [pull request 57517](https://github.com/zed-industries/zed/pull/57517) |
 | The pinned question shows in full, and an arrow folds it to one line | Comes with the setting above | [salutgeek](https://github.com/salutgeek) |
 | Resting the mouse on a link in a chat shows its address | Always on | [salutgeek](https://github.com/salutgeek) |
+| Window tabs look like the native macOS ones, and file tabs like those of VS Code | Always on; the colors come from your theme | [salutgeek](https://github.com/salutgeek) |
 
 The two settings are off by default. Zed Dev shares its settings file with the official Zed, so put them in a `dev` section, which only Zed Dev reads:
 
