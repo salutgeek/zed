@@ -50,7 +50,9 @@ use parser::{
 use pulldown_cmark::{Alignment, BlockQuoteKind};
 use sum_tree::TreeMap;
 use theme::{SyntaxTheme, Theme};
-use ui::{Checkbox, CopyButton, ScrollAxes, Scrollbars, Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    Checkbox, CopyButton, LinkPreview, ScrollAxes, Scrollbars, Tooltip, WithScrollbar, prelude::*,
+};
 use util::ResultExt;
 
 use crate::parser::CodeBlockKind;
@@ -497,10 +499,22 @@ impl Default for MermaidViewState {
     }
 }
 
+/// How long the mouse has to rest on a link before its destination is shown.
+const LINK_TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+
+/// The link under the mouse, for elements that use [`MarkdownElement::link_tooltips`].
+struct LinkTooltip {
+    url: SharedString,
+    /// Set once the delay has passed, with the mouse position at that time.
+    visible: Option<(gpui::AnyView, Point<Pixels>)>,
+    _show_task: Task<()>,
+}
+
 pub struct Markdown {
     source: SharedString,
     selection: Selection,
     pressed_link: Option<RenderedLink>,
+    link_tooltip: Option<LinkTooltip>,
     pressed_footnote_ref: Option<RenderedFootnoteRef>,
     autoscroll_request: Option<usize>,
     pending_heading_scroll: Option<SharedString>,
@@ -722,6 +736,7 @@ impl Markdown {
             source,
             selection: Selection::default(),
             pressed_link: None,
+            link_tooltip: None,
             pressed_footnote_ref: None,
             autoscroll_request: None,
             pending_heading_scroll: None,
@@ -1286,6 +1301,44 @@ impl Markdown {
         }
         self.should_reparse = false;
         self.pending_parse = Some(self.start_background_parse(cx));
+    }
+
+    fn set_hovered_link(
+        &mut self,
+        url: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.link_tooltip.as_ref().map(|tooltip| &tooltip.url) == url.as_ref() {
+            return;
+        }
+        self.clear_link_tooltip(cx);
+        let Some(url) = url else {
+            return;
+        };
+        self.link_tooltip = Some(LinkTooltip {
+            url,
+            visible: None,
+            _show_task: cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(LINK_TOOLTIP_DELAY).await;
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(tooltip) = this.link_tooltip.as_mut() {
+                        let view = LinkPreview::new(&tooltip.url, cx);
+                        tooltip.visible = Some((view, window.mouse_position()));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }),
+        });
+    }
+
+    fn clear_link_tooltip(&mut self, cx: &mut Context<Self>) {
+        if let Some(tooltip) = self.link_tooltip.take()
+            && tooltip.visible.is_some()
+        {
+            cx.notify();
+        }
     }
 
     fn start_background_parse(&self, cx: &Context<Self>) -> Task<()> {
@@ -1909,6 +1962,7 @@ pub struct MarkdownElement {
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     can_open_image_fallback: Option<Rc<dyn Fn(&mut Window, &mut App) -> Task<bool>>>,
     on_url_hover: Option<UrlHoverCallback>,
+    link_tooltips: bool,
     code_span_link: Option<CodeSpanLinkCallback>,
     on_source_click: Option<SourceClickCallback>,
     on_checkbox_toggle: Option<CheckboxToggleCallback>,
@@ -1937,6 +1991,7 @@ impl MarkdownElement {
             on_url_click: None,
             can_open_image_fallback: None,
             on_url_hover: None,
+            link_tooltips: false,
             code_span_link: None,
             on_source_click: None,
             on_checkbox_toggle: None,
@@ -2010,6 +2065,12 @@ impl MarkdownElement {
         handler: impl Fn(Option<SharedString>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_url_hover = Some(Rc::new(handler));
+        self
+    }
+
+    /// Shows a link's destination in a tooltip while the mouse rests on the link.
+    pub fn link_tooltips(mut self) -> Self {
+        self.link_tooltips = true;
         self
     }
 
@@ -2467,6 +2528,51 @@ impl MarkdownElement {
         builder.pop_div();
     }
 
+    /// Shows the tooltip of the link under the mouse. The link may have moved since the last mouse
+    /// event, for example by scrolling, so this checks that it is still there.
+    fn prepaint_link_tooltip(
+        &self,
+        bounds: Bounds<Pixels>,
+        rendered_text: &RenderedText,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some((url, view, position)) =
+            self.markdown
+                .read(cx)
+                .link_tooltip
+                .as_ref()
+                .and_then(|tooltip| {
+                    let (view, position) = tooltip.visible.clone()?;
+                    Some((tooltip.url.clone(), view, position))
+                })
+        else {
+            return;
+        };
+
+        let mouse_position = window.mouse_position();
+        let is_on_link = bounds
+            .intersect(&window.content_mask().bounds)
+            .contains(&mouse_position)
+            && rendered_text.link_url_for_position(mouse_position) == Some(url);
+        if !is_on_link {
+            self.markdown
+                .update(cx, |markdown, _| markdown.link_tooltip = None);
+            return;
+        }
+
+        let markdown = self.markdown.downgrade();
+        window.set_tooltip(gpui::AnyTooltip {
+            view,
+            mouse_position: position,
+            check_visible_and_update: Rc::new(move |_, _, cx| {
+                markdown
+                    .read_with(cx, |markdown, _| markdown.link_tooltip.is_some())
+                    .unwrap_or(false)
+            }),
+        });
+    }
+
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
@@ -2502,7 +2608,15 @@ impl MarkdownElement {
         let on_open_url = self.on_url_click.take();
         let on_url_hover = self.on_url_hover.take();
         let on_source_click = self.on_source_click.take();
+        let link_tooltips = self.link_tooltips;
 
+        if link_tooltips {
+            self.on_mouse_event(window, cx, |markdown, _: &MouseDownEvent, phase, _, cx| {
+                if phase.capture() {
+                    markdown.clear_link_tooltip(cx);
+                }
+            });
+        }
         self.on_mouse_event(window, cx, {
             let hitbox = hitbox.clone();
             let rendered_text = rendered_text.clone();
@@ -2634,22 +2748,17 @@ impl MarkdownElement {
                         .then(|| rendered_text.source_index_for_position(event.position).ok())
                         .flatten();
                     let hovered_url = is_hitbox_hovered
-                        .then(|| rendered_text.image_link_for_position(event.position))
-                        .flatten()
-                        .map(|image| image.destination_url.clone())
-                        .or_else(|| {
-                            source_index
-                                .and_then(|source_index| {
-                                    rendered_text.link_for_source_index(source_index)
-                                })
-                                .map(|link| link.destination_url.clone())
-                        });
+                        .then(|| rendered_text.link_url_for_position(event.position))
+                        .flatten();
                     let is_hovering_clickable = hovered_url.is_some()
                         || source_index.is_some_and(|source_index| {
                             rendered_text
                                 .footnote_ref_for_source_index(source_index)
                                 .is_some()
                         });
+                    if link_tooltips {
+                        markdown.set_hovered_link(hovered_url.clone(), window, cx);
+                    }
                     if let Some(on_url_hover) = on_url_hover.as_ref() {
                         on_url_hover(hovered_url, window, cx);
                     }
@@ -3645,6 +3754,9 @@ impl Element for MarkdownElement {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         rendered_markdown.element.prepaint(window, cx);
         self.autoscroll(&rendered_markdown.text, window, cx);
+        if self.link_tooltips {
+            self.prepaint_link_tooltip(bounds, &rendered_markdown.text, window, cx);
+        }
         hitbox
     }
 
@@ -5394,6 +5506,15 @@ impl RenderedText {
         self.links
             .iter()
             .find(|link| link.source_range.contains(&source_index))
+    }
+
+    fn link_url_for_position(&self, position: Point<Pixels>) -> Option<SharedString> {
+        if let Some(image) = self.image_link_for_position(position) {
+            return Some(image.destination_url.clone());
+        }
+        let source_index = self.source_index_for_position(position).ok()?;
+        self.link_for_source_index(source_index)
+            .map(|link| link.destination_url.clone())
     }
 
     fn image_link_for_position(&self, position: Point<Pixels>) -> Option<&RenderedImageLink> {
@@ -7883,6 +8004,78 @@ mod tests {
 
         cx.simulate_mouse_move(point(px(500.), px(500.)), None, gpui::Modifiers::default());
         assert_eq!(hovered_urls.borrow().last(), Some(&None));
+    }
+
+    #[gpui::test]
+    fn test_link_tooltip(cx: &mut TestAppContext) {
+        struct TooltipTestView {
+            markdown: Entity<Markdown>,
+            top: Pixels,
+        }
+
+        impl Render for TooltipTestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().pt(self.top).child(
+                    MarkdownElement::new(self.markdown.clone(), MarkdownStyle::default())
+                        .link_tooltips(),
+                )
+            }
+        }
+
+        ensure_theme_initialized(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| TooltipTestView {
+            markdown: cx
+                .new(|cx| Markdown::new("[link](https://example.com)".into(), None, None, cx)),
+            top: px(0.),
+        });
+        let markdown = view.read_with(cx, |view, _| view.markdown.clone());
+        cx.run_until_parked();
+
+        let on_link = point(px(8.), px(8.));
+        let away = point(px(500.), px(500.));
+        let hover_link = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(away, None, gpui::Modifiers::default());
+            cx.simulate_mouse_move(on_link, None, gpui::Modifiers::default());
+            cx.executor().advance_clock(LINK_TOOLTIP_DELAY);
+            cx.run_until_parked();
+        };
+        let visible_url = |cx: &mut VisualTestContext| {
+            markdown.read_with(cx, |markdown, _| {
+                let tooltip = markdown.link_tooltip.as_ref()?;
+                tooltip.visible.is_some().then(|| tooltip.url.to_string())
+            })
+        };
+
+        // It waits before showing, and leaving early cancels it.
+        cx.simulate_mouse_move(on_link, None, gpui::Modifiers::default());
+        assert_eq!(visible_url(cx), None);
+        cx.simulate_mouse_move(away, None, gpui::Modifiers::default());
+        cx.executor().advance_clock(LINK_TOOLTIP_DELAY);
+        cx.run_until_parked();
+        assert_eq!(visible_url(cx), None);
+
+        hover_link(cx);
+        assert_eq!(visible_url(cx).as_deref(), Some("https://example.com"));
+
+        // Moving off the link hides it.
+        cx.simulate_mouse_move(away, None, gpui::Modifiers::default());
+        assert_eq!(visible_url(cx), None);
+
+        // So does pressing the mouse.
+        hover_link(cx);
+        cx.simulate_mouse_down(on_link, MouseButton::Left, gpui::Modifiers::default());
+        assert_eq!(visible_url(cx), None);
+        cx.simulate_mouse_up(on_link, MouseButton::Left, gpui::Modifiers::default());
+
+        // So does the link moving away under a still mouse, as when scrolling.
+        hover_link(cx);
+        assert_eq!(visible_url(cx).as_deref(), Some("https://example.com"));
+        view.update(cx, |view, cx| {
+            view.top = px(300.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(visible_url(cx), None);
     }
 
     #[gpui::test]

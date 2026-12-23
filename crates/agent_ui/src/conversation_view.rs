@@ -4242,6 +4242,7 @@ fn render_agent_markdown(
         .on_url_click(move |text, window, cx| {
             thread_view::open_link(text, &workspace, window, cx);
         })
+        .link_tooltips()
         .on_code_span_link(move |text, cx| resolver.try_resolve(text, cx))
 }
 
