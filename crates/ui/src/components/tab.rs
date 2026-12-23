@@ -10,7 +10,9 @@ const END_TAB_SLOT_SIZE: Pixels = px(14.);
 
 /// Unselected tabs are separate rounded boxes, lower than the bar they sit in.
 const INACTIVE_TAB_HEIGHT: Pixels = px(24.);
-const TAB_MARGIN: Pixels = px(2.5);
+const TAB_MARGIN: Pixels = px(1.);
+/// Just wide enough for the dot of an unsaved file.
+const INDICATOR_SLOT_WIDTH: Pixels = px(6.);
 
 /// The position of a [`Tab`] within a list of tabs.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -130,7 +132,11 @@ impl RenderOnce for Tab {
 
         let (start_slot, end_slot) = {
             let start_slot = h_flex()
-                .size(START_TAB_SLOT_SIZE)
+                .h(START_TAB_SLOT_SIZE)
+                .w(match self.close_side {
+                    TabCloseSide::End => INDICATOR_SLOT_WIDTH,
+                    TabCloseSide::Start => START_TAB_SLOT_SIZE,
+                })
                 .justify_center()
                 .children(self.start_slot);
 
