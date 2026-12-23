@@ -2,6 +2,8 @@
 
 This is a personal fork of [Zed](https://github.com/zed-industries/zed) that makes long agent chats easier to read and gives the tabs a rounder look. It is not made or supported by Zed Industries. For the official editor, go to [zed.dev](https://zed.dev).
 
+![Zed Dev with rounded window tabs, separate file tabs and a Claude chat with its question pinned at the top](./.github/readme/window.png)
+
 ## What it adds
 
 | Feature | Setting in `agent` | Written by |
@@ -24,6 +26,18 @@ The two settings are off by default. Zed Dev shares its settings file with the o
   }
 }
 ```
+
+### The pinned question
+
+It stays at the top while you scroll through the answer. The arrow on its right folds it to one line, and **Jump to Message** takes you back to it.
+
+![The same chat with its pinned question shown in full, and folded to one line](./.github/readme/pinned-question.png)
+
+### Folded steps
+
+Click a row to see its steps.
+
+<img src="./.github/readme/grouped-steps.png" alt="A chat where the steps are folded into rows such as Ran 4 commands and Read 1 file" width="640">
 
 ## Install
 
