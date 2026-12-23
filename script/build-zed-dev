@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Builds "Zed Dev.app" for this Mac into target/zed-dev, signed ad hoc.
+#
+# Needs Xcode with the Metal Toolchain, rustup and cmake (see docs/src/development/macos.md).
+# JOBS limits the number of parallel compile jobs (default: all cores).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+export SDKROOT MACOSX_DEPLOYMENT_TARGET=12.0 CXXFLAGS="-stdlib=libc++"
+export ZED_BUNDLE=true CARGO_BUNDLE_SKIP_BUILD=true ZED_RELEASE_CHANNEL=dev
+# Optimised, but without the slow whole-program step and debug symbols of official builds.
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0
+
+if [[ "$(cat crates/zed/RELEASE_CHANNEL)" != dev ]]; then
+  echo "crates/zed/RELEASE_CHANNEL must be dev" >&2
+  exit 1
+fi
+
+# Keep the packaging tools out of ~/.cargo/bin.
+tools="$PWD/target/zed-dev-tools"
+export PATH="$tools/bin:$PATH"
+if [[ "$(cargo -q bundle --help 2>&1 | head -n 1)" != "cargo-bundle v0.6.1-zed" ]]; then
+  cargo install cargo-bundle --root "$tools" --git https://github.com/zed-industries/cargo-bundle.git --branch zed-deploy
+fi
+
+jobs=(--jobs "${JOBS:-$(sysctl -n hw.ncpu)}")
+CARGO_INSTALL_ROOT="$tools" script/generate-licenses
+nice cargo build --locked "${jobs[@]}" --release --package zed --bin zed
+nice cargo build --locked "${jobs[@]}" --release --package cli
+
+# cargo-bundle reads the dev app's metadata from a differently named section.
+cp crates/zed/Cargo.toml target/zed-Cargo.toml.orig
+trap 'cp target/zed-Cargo.toml.orig crates/zed/Cargo.toml' EXIT
+sed -i '' 's/package.metadata.bundle-dev/package.metadata.bundle/' crates/zed/Cargo.toml
+app="$(cd crates/zed && cargo bundle --release --select-workspace-root | tail -n 1 | xargs)"
+
+cp target/release/zed target/release/cli "$app/Contents/MacOS/"
+cp crates/zed/resources/Document.icns "$app/Contents/Resources/"
+# The associated-domains entitlement only works with Zed's own signing certificate.
+sed '/com.apple.developer.associated-domains/,+1d' crates/zed/resources/zed.entitlements > target/zed-dev.entitlements
+codesign --force --deep --entitlements target/zed-dev.entitlements --sign - "$app"
+
+out="target/zed-dev"
+mkdir -p "$out"
+rm -rf "$out/Zed Dev.app"
+ditto "$app" "$out/Zed Dev.app"
+codesign --verify --deep "$out/Zed Dev.app"
+echo "Built $PWD/$out/Zed Dev.app"

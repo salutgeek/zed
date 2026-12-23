@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Builds Zed Dev from the pushed main branch and publishes it as a GitHub release of this fork.
+# The Homebrew tap (salutgeek/homebrew-tap) picks up new releases by itself.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=salutgeek/zed
+version="${1:-$(date +%Y.%m.%d)}"
+tag="zed-dev-$version"
+
+[[ -z "$(git status --porcelain)" ]] || { echo "commit or stash your changes first" >&2; exit 1; }
+commit="$(git rev-parse HEAD)"
+[[ "$(gh api "repos/$repo/commits/main" --jq .sha)" == "$commit" ]] || { echo "HEAD is not the pushed main branch" >&2; exit 1; }
+
+script/build-zed-dev
+zip="target/zed-dev/Zed-Dev-$version-arm64.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "target/zed-dev/Zed Dev.app" "$zip"
+base="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/zed/Cargo.toml | head -n 1)"
+gh release create "$tag" "$zip" --repo "$repo" --target "$commit" --title "Zed Dev $version" \
+  --notes "Unofficial build of this fork, based on Zed $base. Apple silicon only, not signed by an Apple developer account. Source: commit $commit."

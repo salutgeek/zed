@@ -1,3 +1,58 @@
+# Zed Dev (unofficial fork)
+
+This is a personal fork of [Zed](https://github.com/zed-industries/zed) that makes long agent chats easier to read. It is not made or supported by Zed Industries. For the official editor, go to [zed.dev](https://zed.dev).
+
+## What it adds
+
+| Feature | Setting in `agent` | Written by |
+|---|---|---|
+| Steps of the same kind fold into one row, such as "Ran 3 commands" | `"tool_call_display": "grouped"` | [johnseth97](https://github.com/johnseth97), for [pull request 66008](https://github.com/zed-industries/zed/pull/66008) |
+| Your question stays at the top of the chat while you scroll | `"sticky_user_messages": true` | [ronharel02](https://github.com/ronharel02), for [pull request 57517](https://github.com/zed-industries/zed/pull/57517) |
+| Resting the mouse on a link in a chat shows its address | Always on | [salutgeek](https://github.com/salutgeek) |
+
+The first two are off by default. Zed Dev shares its settings file with the official Zed, so put them in a `dev` section, which only Zed Dev reads:
+
+```json
+{
+  "dev": {
+    "agent": {
+      "tool_call_display": "grouped",
+      "sticky_user_messages": true
+    }
+  }
+}
+```
+
+## Install
+
+On a Mac with Apple silicon:
+
+```sh
+brew install --cask salutgeek/tap/zed-dev
+```
+
+The app is called **Zed Dev** and can be installed next to the official Zed. It is not signed by an Apple developer account, so macOS blocks it the first time you open it. To allow it, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+Zed Dev does not update itself. Run `brew upgrade --cask zed-dev` to get a newer build.
+
+## Build it yourself
+
+Install the [macOS dependencies](./docs/src/development/macos.md), then run:
+
+```sh
+script/build-zed-dev
+```
+
+The app ends up in `target/zed-dev`. `script/release-zed-dev` builds it and publishes it as a release of this fork.
+
+## License
+
+Same as Zed. See [Licensing](#licensing) below.
+
+---
+
+The rest of this page is Zed's original README.
+
 # Zed
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
