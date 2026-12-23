@@ -347,11 +347,7 @@ impl SystemWindowTabs {
             .min_w(rem_size * 10)
             .when(is_active, |this| this.bg(active_background_color))
             .border_t_1()
-            .border_color(if is_active {
-                active_background_color
-            } else {
-                cx.theme().colors().border
-            })
+            .border_color(cx.theme().colors().border)
             .child(menu)
     }
 
