@@ -1,20 +1,37 @@
 #!/usr/bin/env bash
-# Builds Zed Dev from the pushed main branch and publishes it as a GitHub release of this fork.
+# Builds Zed Dev and publishes it as a GitHub release of this fork.
 # The Homebrew tap (salutgeek/homebrew-tap) picks up new releases by itself.
+#
+# The weekly "Release Zed Dev" job does this too. It sets APP_ZIP to an app it has already built.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=salutgeek/zed
-version="${1:-$(date +%Y.%m.%d)}"
-tag="zed-dev-$version"
 
 [[ -z "$(git status --porcelain)" ]] || { echo "commit or stash your changes first" >&2; exit 1; }
 commit="$(git rev-parse HEAD)"
-[[ "$(gh api "repos/$repo/commits/main" --jq .sha)" == "$commit" ]] || { echo "HEAD is not the pushed main branch" >&2; exit 1; }
+case "$(gh api "repos/$repo/compare/$commit...main" --jq .status)" in
+  identical | ahead) ;;
+  *) echo "HEAD is not on the pushed main branch" >&2; exit 1 ;;
+esac
 
-script/build-zed-dev
+# One release a day is called 2026.12.23, the next ones that day 2026.12.23.2 and so on.
+day="$(date -u +%Y.%m.%d)"
+version="$day"
+n=1
+while gh release view "zed-dev-$version" --repo "$repo" >/dev/null 2>&1; do
+  n=$((n + 1))
+  version="$day.$n"
+done
+
 zip="target/zed-dev/Zed-Dev-$version-arm64.zip"
-rm -f "$zip"
-ditto -c -k --keepParent "target/zed-dev/Zed Dev.app" "$zip"
+if [[ -n "${APP_ZIP:-}" ]]; then
+  mv "$APP_ZIP" "$zip"
+else
+  script/build-zed-dev
+  rm -f "$zip"
+  ditto -c -k --keepParent "target/zed-dev/Zed Dev.app" "$zip"
+fi
+
 base="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/zed/Cargo.toml | head -n 1)"
-gh release create "$tag" "$zip" --repo "$repo" --target "$commit" --title "Zed Dev $version" \
+gh release create "zed-dev-$version" "$zip" --repo "$repo" --target "$commit" --title "Zed Dev $version" \
   --notes "Unofficial build of this fork, based on Zed $base. Apple silicon only, not signed by an Apple developer account. Source: commit $commit."

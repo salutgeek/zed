@@ -43,13 +43,13 @@ Install the [macOS dependencies](./docs/src/development/macos.md), then run:
 script/build-zed-dev
 ```
 
-The app ends up in `target/zed-dev`. `script/release-zed-dev` builds it and publishes it as a release of this fork.
+The app ends up in `target/zed-dev`. `script/release-zed-dev` builds it and publishes it as a release of this fork without waiting for the weekly job.
 
 ## Staying up to date with Zed
 
 A [daily job](./.github/workflows/sync-upstream.yml) merges Zed's `main` branch into this one. If Zed changed the same lines as this fork, the job fails without pushing anything, and the conflict has to be fixed by hand.
 
-The job only updates the code. New builds are published by hand with `script/release-zed-dev`.
+A [weekly job](./.github/workflows/release-zed-dev.yml) then tests that code, builds the app and publishes it as a [release](https://github.com/salutgeek/zed/releases). It publishes nothing if a test fails or if there is no new code. The Homebrew tap picks up new releases by itself.
 
 ## License
 
