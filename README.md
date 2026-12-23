@@ -45,6 +45,12 @@ script/build-zed-dev
 
 The app ends up in `target/zed-dev`. `script/release-zed-dev` builds it and publishes it as a release of this fork.
 
+## Staying up to date with Zed
+
+A [daily job](./.github/workflows/sync-upstream.yml) merges Zed's `main` branch into this one. If Zed changed the same lines as this fork, the job fails without pushing anything, and the conflict has to be fixed by hand.
+
+The job only updates the code. New builds are published by hand with `script/release-zed-dev`.
+
 ## License
 
 Same as Zed. See [Licensing](#licensing) below.
